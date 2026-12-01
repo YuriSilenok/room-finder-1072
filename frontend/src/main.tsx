@@ -35,9 +35,28 @@ function RoomEvents({room,day,periodId,base}:{room:string;day:string;periodId:nu
   return <div ref={element} className="room-events"><div className="room-events-heading">Что проходит в аудитории</div>{events.length?events.map((event,i)=><div className={`room-event ${event.kind}`} key={i}><span className="room-event-kind">{event.kind==='reservation'?'Бронирование':event.kind==='lesson'?'Учебное занятие':'Событие'}</span><strong>{event.subject}{event.typeWork&&` · ${event.typeWork}`}</strong>{event.kind!=='reservation'&&<><span><Users size={14}/>{event.teacher?<ScheduleLink type="Teacher" name={event.teacher}/>: 'Преподаватель не указан'}</span><span>Группы: {event.groups.length?<span className="schedule-group-links">{event.groups.map(group=><ScheduleLink key={group} type="Group" name={group}/>)}</span>:loading?'уточняем…':'не указаны в ЭИОС'}</span></>}</div>):<p className="room-event-note">{loading?'Загружаем сведения о занятии…':'Аудитория занята по сводке, подробности уточняются.'}</p>}{loading&&events.length>0&&<p className="room-event-note">Уточняем группы и сведения о занятии…</p>}{error&&<div className="room-event-error">{error}<button onClick={()=>setRetry(n=>n+1)}>Повторить</button></div>}</div>;
 }
 
+const FILTERS_KEY='room-finder-1072.filters.v1';
+function readFilters(){
+  const defaults={building:'',floor:'all',capacity:0,search:'',onlyEquipment:false};
+  try{
+    const saved=JSON.parse(localStorage.getItem(FILTERS_KEY)||'null');
+    if(!saved||typeof saved!=='object'||Array.isArray(saved))return defaults;
+    return {
+      building:typeof saved.building==='string'&&saved.building.length<=100?saved.building:defaults.building,
+      floor:typeof saved.floor==='string'&&/^(all|[0-9]{1,2})$/.test(saved.floor)?saved.floor:defaults.floor,
+      capacity:[0,10,15,20,25,30,40,50,75,100].includes(saved.capacity)?saved.capacity:defaults.capacity,
+      search:typeof saved.search==='string'?saved.search.slice(0,500):defaults.search,
+      onlyEquipment:typeof saved.onlyEquipment==='boolean'?saved.onlyEquipment:defaults.onlyEquipment,
+    };
+  }catch{return defaults;}
+}
 function App(){
+  const [savedFilters]=useState(readFilters);
   const [week,setWeek]=useState(()=>monday(today()));const [chosenDate,setChosenDate]=useState(today);const [data,setData]=useState<Week|null>(null);const [loading,setLoading]=useState(true);const [error,setError]=useState('');const [refresh,setRefresh]=useState(0);
-  const [building,setBuilding]=useState('');const [floor,setFloor]=useState('all');const [capacity,setCapacity]=useState(0);const [search,setSearch]=useState('');const [onlyEquipment,setOnlyEquipment]=useState(false);const [selected,setSelected]=useState<{date:string;periodId:number}|null>(null);const [mobile,setMobile]=useState(false);const [roomSearch,setRoomSearch]=useState('');
+  const [building,setBuilding]=useState(savedFilters.building);const [floor,setFloor]=useState(savedFilters.floor);const [capacity,setCapacity]=useState(savedFilters.capacity);const [search,setSearch]=useState(savedFilters.search);const [onlyEquipment,setOnlyEquipment]=useState(savedFilters.onlyEquipment);const [selected,setSelected]=useState<{date:string;periodId:number}|null>(null);const [mobile,setMobile]=useState(false);const [roomSearch,setRoomSearch]=useState('');
+  useEffect(()=>{
+    try{localStorage.setItem(FILTERS_KEY,JSON.stringify({building,floor,capacity,search,onlyEquipment}));}catch{/* Filters still work when browser storage is unavailable. */}
+  },[building,floor,capacity,search,onlyEquipment]);
   const sequence=useRef(0);
   useEffect(()=>{setChosenDate(current=>monday(current)===week?current:week);},[week]);
   useEffect(()=>{const controller=new AbortController();const current=++sequence.current;setLoading(true);setError('');setData(null);setSelected(null);
