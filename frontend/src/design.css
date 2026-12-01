@@ -27,7 +27,7 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,su
 .source-dates li+li { margin-top:8px; }
 .notice.error { color:#8d2929; background:#fff0ee; }
 .status-tag { display:inline-block; padding:4px 8px; border-radius:5px; font-size:.875rem; line-height:1.4; background:#e7f0f7; color:#516880; }
-.status-tag.good { background:#ddf2e7; color:#14543b; }
+.status-tag.good { background:#d3edff; color:#0c2c5b; }
 .status-tag.unknown { background:#fff3d6; color:#70500d; }
 .status-tag.busy { background:#e9edf1; color:#445263; }
 .heat-cell.unknown { background:#fff5df; }
@@ -94,9 +94,9 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,su
 @media(max-width:900px) { .stats { grid-template-columns:1fr; } .stats>.stat:not(.primary-stat) { display:none; } .refresh,.refresh-button { font-size:.875rem; } .sidebar-footer { font-size:.875rem; } .sidebar-footer small { font-size:.75rem; } }
 
 /* Classroom details extend the shared design from the chat "Над всеми". */
-.room-dialog .free-room.room-available { background:#ddf2e7; border-color:#a8d1bd; box-shadow:inset 4px 0 0 #3f8b69; }
-.room-dialog .room-available .room-icon { background:#c9e8d8; color:#14543b; }
-.room-dialog .room-available .room-state { background:#c9e8d8; color:#14543b; font-weight:600; }
+.room-dialog .free-room.room-available { background:#d3edff; border-color:#e7f0f7; box-shadow:inset 4px 0 0 #0c2c5b; }
+.room-dialog .room-available .room-icon { background:#e7f0f7; color:#0c2c5b; }
+.room-dialog .room-available .room-state { background:#e7f0f7; color:#0c2c5b; font-weight:600; }
 .room-dialog .free-room.room-occupied { background:white; border-color:var(--line); }
 .room-events { margin-top:12px; border-top:1px solid var(--line); padding-top:10px; }
 .room-events-heading { font-size:.875rem; font-weight:550; color:var(--muted); margin-bottom:8px; }
