@@ -108,12 +108,18 @@ def normalize_summary(data, start):
         raise HTTPException(502, 'В сводке не найдены аудитории.')
     # Every event blocks the room, including isReservation and non-educational events.
     occupied = {}
+    period_ids = {p['id'] for p in periods}
     for row in data['rasp']:
         name = str(row.get('aud') or row.get('name') or '').strip()
         day = str(row.get('date') or '')[:10]
         pid = row.get('timeZanID')
         if name in rooms:
-            occupied.setdefault((day, pid), set()).add(name)
+            if pid in period_ids:
+                occupied.setdefault((day, pid), set()).add(name)
+            elif row.get('isReservation'):
+                # An unrecognised booking interval must not make a room appear free.
+                for period_id in period_ids:
+                    occupied.setdefault((day, period_id), set()).add(name)
     known_dates = {str(d)[:10] for d in data['dates']}
     cells = []
     days = [(start + timedelta(days=n)).isoformat() for n in range(7)]
