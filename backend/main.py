@@ -165,6 +165,34 @@ def normalize_summary(data, start):
             'includesReservations': True}
 
 
+async def add_room_schedule_links(result, start):
+    year_start = start.year if start.month >= 9 else start.year - 1
+    year = f'{year_start}-{year_start + 1}'
+    try:
+        async with gate:
+            response = await app.state.http.get('/api/raspAudlist', params={'year': year})
+        payload = response.json()
+        if response.status_code != 200 or payload.get('state') != 1:
+            return
+        rows = payload.get('data')
+        if not isinstance(rows, list):
+            return
+        # A name must identify exactly one directory entry; never guess an ID.
+        matches = {}
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            name, room_id = plain_text(row.get('name')), row.get('id')
+            if name and type(room_id) is int and room_id > 0:
+                matches.setdefault(name, set()).add(room_id)
+        for room in result['rooms']:
+            ids = matches.get(room['name'], set())
+            if len(ids) == 1:
+                room['scheduleUrl'] = f'{BASE}/WebApp/#/Rasp/Aud/{next(iter(ids))}/{year}'
+    except (httpx.HTTPError, ValueError, TypeError, AttributeError):
+        log.warning('Room schedule directory unavailable; keeping room availability data')
+
+
 async def fetch_week(start, force=False):
     key = start.isoformat()
     async with locks.setdefault(key, asyncio.Lock()):
@@ -184,6 +212,7 @@ async def fetch_week(start, force=False):
                 raise HTTPException(502, 'ЭИОС не вернула актуальные данные о занятиях и бронях. Непроверенные аудитории не показываются свободными.')
             if r.status_code == 200 and p.get('state') == 1:
                 result = normalize_summary(p.get('data'), start)
+                await add_room_schedule_links(result, start)
                 break
             if attempt == 0:
                 if app.state.token == token:
