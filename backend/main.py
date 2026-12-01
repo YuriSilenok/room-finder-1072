@@ -16,6 +16,8 @@ BOOKING_URL = BASE + '/WebApp/#/RaspManager/AudsReservation'
 MOSCOW = ZoneInfo('Europe/Moscow')
 cache = {}
 locks = {}
+detail_cache = {}
+detail_locks = {}
 auth_lock = asyncio.Lock()
 gate = asyncio.Semaphore(3)
 log = logging.getLogger('room-finder')
@@ -77,6 +79,29 @@ async def health():
     return {'status': 'ok'}
 
 
+def plain_text(value, limit=500):
+    if not isinstance(value, (str, int, float)):
+        return ''
+    return re.sub(r'<[^>]*>', '', str(value)).strip()[:limit]
+
+
+def normalize_event(row, detailed=False):
+    reservation = bool(row.get('isReservation'))
+    educational = bool(row.get('isEducational'))
+    groups = row.get('groups') or row.get('group') or row.get('группа') or []
+    if isinstance(groups, str):
+        groups = [groups]
+    if not isinstance(groups, list):
+        groups = []
+    return {
+        'kind': 'reservation' if reservation else 'lesson' if educational else 'event',
+        'subject': 'Бронирование' if reservation else plain_text(row.get('dis') or row.get('discipline') or row.get('дисциплина')) or ('Занятие' if educational else 'Мероприятие'),
+        'teacher': plain_text(row.get('teacher') if detailed else row.get('prepod') or row.get('teacher')),
+        'groups': list(dict.fromkeys(t for g in groups if (t := plain_text(g, 150)))),
+        'typeWork': plain_text(row.get('typeWork'), 100),
+    }
+
+
 def normalize_summary(data, start):
     if not isinstance(data, dict) or not all(isinstance(data.get(k), list) for k in ('items', 'rasp', 'dates', 'times')):
         raise HTTPException(502, 'Формат сводки ЭИОС изменился. Свободные аудитории не определены.')
@@ -108,6 +133,7 @@ def normalize_summary(data, start):
         raise HTTPException(502, 'В сводке не найдены аудитории.')
     # Every event blocks the room, including isReservation and non-educational events.
     occupied = {}
+    events = {}
     period_ids = {p['id'] for p in periods}
     for row in data['rasp']:
         name = str(row.get('aud') or row.get('name') or '').strip()
@@ -116,6 +142,10 @@ def normalize_summary(data, start):
         if name in rooms:
             if pid in period_ids:
                 occupied.setdefault((day, pid), set()).add(name)
+                event = normalize_event(row)
+                bucket = events.setdefault((day, pid), {}).setdefault(name, [])
+                if event not in bucket:
+                    bucket.append(event)
             elif row.get('isReservation'):
                 # An unrecognised booking interval must not make a room appear free.
                 for period_id in period_ids:
@@ -128,6 +158,7 @@ def normalize_summary(data, start):
             available = day in known_dates
             blocked = occupied.get((day, period['id']), set())
             cells.append({'date': day, 'periodId': period['id'], 'known': available,
+                          'events': events.get((day, period['id']), {}) if available else {},
                           'free': [name for name in rooms if name not in blocked] if available else []})
     return {'rooms': list(rooms.values()), 'periods': periods, 'days': days, 'cells': cells,
             'fetchedAt': datetime.now(MOSCOW).isoformat(), 'bookingUrl': BOOKING_URL,
@@ -176,6 +207,50 @@ async def week(start: date):
     if abs((start - now).days) > 370:
         raise HTTPException(400, 'Выберите дату в пределах года от текущей.')
     return await fetch_week(start)
+
+
+@app.get('/api/room-events')
+async def room_events(room: str, day: date, period_id: int):
+    now = datetime.now(MOSCOW).date()
+    if abs((day - now).days) > 370 or len(room) > 150:
+        raise HTTPException(400, 'Проверьте аудиторию и дату.')
+    start = day - timedelta(days=day.weekday())
+    summary = await fetch_week(start)
+    if room not in {r['id'] for r in summary['rooms']}:
+        raise HTTPException(404, 'Аудитория не найдена в сводке.')
+    cell = next((c for c in summary['cells'] if c['date'] == day.isoformat() and c['periodId'] == period_id), None)
+    if not cell or not cell['known']:
+        raise HTTPException(502, 'Нет подтверждённых данных об этой паре.')
+    if room in cell['free']:
+        return {'events': [], 'confirmed': True}
+    key = (room, day.isoformat(), period_id)
+    async with detail_locks.setdefault(key, asyncio.Lock()):
+        saved = detail_cache.get(key)
+        if saved and time.monotonic() - saved[0] < 300:
+            return saved[1]
+        token = await access_token()
+        try:
+            async with gate:
+                r = await app.state.http.get('/api/Rasp/Summaries/Details', params={
+                    'name': room, 'date': day.isoformat(), 'timeZanID': period_id,
+                    'type': 1, 'includeClassic': 'true'
+                }, headers={'Authorization': 'Bearer ' + token})
+            p = r.json()
+        except (httpx.HTTPError, ValueError):
+            raise HTTPException(502, 'Не удалось получить сведения о занятиях.')
+        d = p.get('data') or {}
+        if r.status_code != 200 or p.get('state') != 1 or not isinstance(d.get('lessons'), list):
+            raise HTTPException(502, 'ЭИОС не вернула сведения о занятиях.')
+        result = {'events': [normalize_event(row, detailed=True) for row in d['lessons']],
+                  'confirmed': bool(d['lessons'])}
+        detail_cache[key] = (time.monotonic(), result)
+        if len(detail_cache) > 500:
+            for old in sorted(detail_cache, key=lambda k: detail_cache[k][0])[:100]:
+                detail_cache.pop(old, None)
+        for old in list(detail_locks):
+            if old != key and old not in detail_cache and not detail_locks[old].locked():
+                detail_locks.pop(old, None)
+        return result
 
 
 async def daily_refresh():
