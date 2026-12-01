@@ -1,0 +1,27 @@
+[Unit]
+Description=Room Finder 1072 schedule API
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=room-finder
+Group=room-finder
+WorkingDirectory=/opt/room-finder/current
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=PYTHONUNBUFFERED=1
+Environment=TZ=Europe/Moscow
+EnvironmentFile=/etc/room-finder.env
+ExecStart=/opt/room-finder/current/.venv/bin/python -m uvicorn backend.main:app --host 127.0.0.1 --port 1073 --workers 1 --proxy-headers --forwarded-allow-ips 127.0.0.1
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+MemoryMax=220M
+TasksMax=64
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target
