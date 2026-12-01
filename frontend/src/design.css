@@ -110,3 +110,8 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,su
 .room-event-error { color:#70500d; }
 .room-event-error button { display:block; min-height:36px; font-size:.875rem; padding:5px 0; background:transparent; color:#0c2c5b; text-decoration:underline; text-underline-offset:3px; }
 .room-content:empty { display:none; }
+
+.schedule-link { color:#0c2c5b; text-decoration:underline; text-decoration-color:#516880; text-underline-offset:3px; overflow-wrap:anywhere; }
+.schedule-link:hover { text-decoration-color:#0c2c5b; background:#d3edff; }
+.schedule-link svg { display:inline; margin-left:4px; vertical-align:baseline; }
+.schedule-group-links { display:flex; flex-wrap:wrap; gap:4px 10px; min-width:0; }
