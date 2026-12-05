@@ -130,3 +130,5 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,su
 .room-cell.unknown strong,.room-cell.unknown>span { color:#70500d; }
 .selection-fields input,.selection-fields select { min-height:40px; }
 .schedule-link { text-decoration-thickness:1px; }
+
+.source-warning { background:#e7f0f7; border:1px solid #e7f0f7; border-left:3px solid #0c2c5b; color:#0c2c5b; padding:12px 14px; }

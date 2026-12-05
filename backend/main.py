@@ -4,6 +4,7 @@ import os
 import re
 import secrets
 import time
+from collections import Counter
 from contextlib import asynccontextmanager, suppress
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -16,6 +17,7 @@ BOOKING_URL = BASE + '/WebApp/#/RaspManager/AudsReservation'
 MOSCOW = ZoneInfo('Europe/Moscow')
 cache = {}
 locks = {}
+fallback_locks = {}
 detail_cache = {}
 detail_locks = {}
 auth_lock = asyncio.Lock()
@@ -193,7 +195,7 @@ async def add_room_schedule_links(result, start):
         log.warning('Room schedule directory unavailable; keeping room availability data')
 
 
-async def fetch_week(start, force=False):
+async def fetch_full_week(start, force=False):
     key = start.isoformat()
     async with locks.setdefault(key, asyncio.Lock()):
         saved = cache.get(key)
@@ -247,6 +249,104 @@ async def fetch_week(start, force=False):
         for old in list(locks):
             if old != key and old not in cache and not locks[old].locked():
                 locks.pop(old, None)
+        return result
+
+
+async def fetch_classic_week(start):
+    year_start = start.year if start.month >= 9 else start.year - 1
+    year = f'{year_start}-{year_start + 1}'
+    try:
+        response = await app.state.http.get('/api/raspAudlist', params={'year': year}, timeout=8)
+        response.raise_for_status()
+        payload = response.json()
+        if not isinstance(payload, dict) or payload.get('state') != 1 or not isinstance(payload.get('data'), list):
+            raise ValueError('Invalid room directory')
+        directory = [r for r in payload['data'] if isinstance(r, dict)
+                     and type(r.get('id')) is int and r['id'] > 0
+                     and re.match(r'^[^\s-]{1,14}-', str(r.get('name') or ''))]
+    except (httpx.HTTPError, ValueError, TypeError):
+        raise HTTPException(502, 'Недоступны и бронирования, и справочник расписания ЭИОС. Повторите загрузку позже.')
+    public_gate = asyncio.Semaphore(6)
+    async def read_room(room):
+        try:
+            async with public_gate:
+                response = await app.state.http.get('/api/Rasp', params={
+                    'idAudLine': room['id'], 'sdate': start.isoformat(), 'year': year
+                }, timeout=12)
+            response.raise_for_status()
+            payload = response.json()
+            data = payload.get('data') if isinstance(payload, dict) else None
+            if payload.get('state') != 1 or not isinstance(data, dict) or data.get('isCyclicalSchedule') or not isinstance(data.get('rasp'), list):
+                return None
+            return room, data['rasp']
+        except (httpx.HTTPError, ValueError, TypeError, AttributeError):
+            return None
+    tasks = [asyncio.create_task(read_room(room)) for room in directory]
+    if not tasks:
+        raise HTTPException(502, 'В справочнике расписания ЭИОС не найдены аудитории.')
+    try:
+        done, pending = await asyncio.wait(tasks, timeout=30)
+        results = [task.result() for task in done if not task.cancelled()]
+    finally:
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+    confirmed = [result for result in results if result is not None]
+    if not confirmed:
+        raise HTTPException(502, 'Бронирования недоступны; расписание занятий ЭИОС также не ответило. Повторите загрузку позже.')
+    # Derive the actual lesson grid from EIOS, not from invented local times.
+    slots = {}
+    for room, rows in confirmed:
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            pid, begin, end = row.get('номерЗанятия'), row.get('начало'), row.get('конец')
+            if type(pid) is int and 1 <= pid <= 12 and isinstance(begin, str) and isinstance(end, str) and re.fullmatch(r'\d{2}:\d{2}', begin) and re.fullmatch(r'\d{2}:\d{2}', end) and begin < end:
+                slots.setdefault(pid, Counter())[(begin, end)] += 1
+    times = []
+    for pid, candidates in slots.items():
+        begin, end = candidates.most_common(1)[0][0]
+        times.append({'timeZanID': pid, 'numZan': pid, 'beginZan': begin, 'endZan': end})
+    days = [(start + timedelta(days=n)).isoformat() for n in range(7)]
+    events = []
+    for room, rows in confirmed:
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            day = str(row.get('дата') or '')[:10]
+            if day not in days:
+                continue
+            begin, end = row.get('начало'), row.get('конец')
+            for slot in times:
+                # Block every overlapping pair, even for irregular event durations.
+                overlap = isinstance(begin, str) and isinstance(end, str) and begin < slot['endZan'] and end > slot['beginZan']
+                if overlap or row.get('номерЗанятия') == slot['timeZanID']:
+                    events.append({'aud': room['name'], 'date': day, 'timeZanID': slot['timeZanID'], 'isEducational': True})
+    result = normalize_summary({'items': [room for room, rows in confirmed], 'rasp': events, 'times': times, 'dates': days}, start)
+    ids = {room['name']: room['id'] for room, rows in confirmed}
+    for room in result['rooms']:
+        room['scheduleUrl'] = f"{BASE}/WebApp/#/Rasp/Aud/{ids[room['name']]}/{year}"
+    result['includesReservations'] = False
+    result['warning'] = 'Бронирования недоступны — показано только расписание занятий ЭИОС. Возможные брони не учтены.'
+    missing = len(directory) - len(confirmed)
+    if missing:
+        result['warning'] += f' Не получено расписание {missing} аудиторий; они исключены из результатов.'
+    return result
+
+
+async def fetch_week(start, force=False):
+    key = start.isoformat()
+    async with fallback_locks.setdefault(key, asyncio.Lock()):
+        try:
+            # Do not let a slow booking service indefinitely block the public timetable.
+            return await asyncio.wait_for(fetch_full_week(start, force), timeout=15)
+        except (HTTPException, asyncio.TimeoutError):
+            log.warning('Full EIOS summary unavailable; using public classroom timetable')
+        result = await fetch_classic_week(start)
+        cache[key] = (time.monotonic(), result)
+        while len(cache) > 16:
+            cache.pop(min(cache, key=lambda k: cache[k][0]), None)
         return result
 
 
