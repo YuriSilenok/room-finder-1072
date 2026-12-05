@@ -199,7 +199,7 @@ async def fetch_week(start, force=False):
         saved = cache.get(key)
         if saved and not force and time.monotonic() - saved[0] < 300:
             return saved[1]
-        for attempt in range(2):
+        for attempt in range(3):
             token = await access_token()
             try:
                 async with gate:
@@ -207,14 +207,34 @@ async def fetch_week(start, force=False):
                         'start': key, 'end': (start + timedelta(days=6)).isoformat(),
                         'includeClassic': 'true', 'type': 1
                     }, headers={'Authorization': 'Bearer ' + token})
+                # EIOS can append an HTML error page to a JSON 401 response.
+                # Inspect status before decoding so an expired session is refreshed.
+                if r.status_code in (401, 403):
+                    log.warning('EIOS summary rejected session: status=%s attempt=%s', r.status_code, attempt + 1)
+                    if attempt < 2:
+                        if app.state.token == token:
+                            app.state.token = None
+                            app.state.token_until = 0
+                        continue
+                    raise HTTPException(503, 'ЭИОС не подтвердила доступ к сводке после обновления сеанса. Требуется проверка прав учётной записи.')
+                r.raise_for_status()
                 p = r.json()
-            except (httpx.HTTPError, ValueError):
-                raise HTTPException(502, 'ЭИОС не вернула актуальные данные о занятиях и бронях. Непроверенные аудитории не показываются свободными.')
-            if r.status_code == 200 and p.get('state') == 1:
+                if not isinstance(p, dict):
+                    raise ValueError('Unexpected summary response')
+            except (httpx.HTTPError, ValueError) as exc:
+                # Never log tokens, response bodies or credentials.
+                status = r.status_code if isinstance(exc, httpx.HTTPStatusError) else None
+                log.warning('EIOS summary request failed: error=%s status=%s attempt=%s', type(exc).__name__, status, attempt + 1)
+                if attempt < 2 and (status is None or status == 429 or status >= 500):
+                    await asyncio.sleep(attempt + 1)
+                    continue
+                raise HTTPException(502, 'ЭИОС временно не вернула актуальные данные о занятиях и бронях. Повторите загрузку позже. Непроверенные аудитории не показываются свободными.')
+            if p.get('state') == 1:
                 result = normalize_summary(p.get('data'), start)
                 await add_room_schedule_links(result, start)
                 break
-            if attempt == 0:
+            log.warning('EIOS summary returned unsuccessful state: attempt=%s', attempt + 1)
+            if attempt < 2:
                 if app.state.token == token:
                     app.state.token = None
                     app.state.token_until = 0
